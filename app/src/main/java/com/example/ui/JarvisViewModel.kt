@@ -1,13 +1,13 @@
 package com.example.ui
 
-import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.accessibility.AutomationBridge
 import com.example.ai.JarvisAiRepository
@@ -23,12 +23,15 @@ import com.example.data.ScreenSnapshot
 import com.example.data.SensitiveActionType
 import com.example.data.SettingsRepository
 import com.example.data.VolumeDirection
+import com.example.data.cloud.CloudAuditLog
+import com.example.data.cloud.CloudChatMessage
+import com.example.data.cloud.JarvisCloudRepository
 import com.example.data.local.AutomationLogEntity
 import com.example.data.local.ChatMessageEntity
-import com.example.data.local.JarvisDatabase
 import com.example.voice.JarvisTtsManager
 import com.example.voice.JarvisVoiceEngine
 import com.example.voice.JarvisVoiceService
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,7 +40,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,14 +55,18 @@ sealed interface AiUiState {
     data class Error(val message: String) : AiUiState
 }
 
-class JarvisViewModel(application: Application) : AndroidViewModel(application) {
+class JarvisViewModel(
+    private val appContext: Context,
+    private val cloudRepository: JarvisCloudRepository,
+    val currentUserId: String,
+    val userDisplayName: String,
+    val userEmail: String?
+) : ViewModel() {
 
     companion object {
         private const val TAG = "JarvisViewModel"
     }
 
-    private val appContext = application.applicationContext
-    private val dao = JarvisDatabase.getInstance(appContext).jarvisDao()
     private val settingsRepository = SettingsRepository(appContext)
     private val aiRepository = JarvisAiRepository()
     private val automationController = PhoneAutomationController(appContext)
@@ -68,11 +77,36 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     val settings: StateFlow<JarvisSettings> = settingsRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, JarvisSettings())
 
-    val messages: StateFlow<List<ChatMessageEntity>> = dao.observeMessages()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    private val _cloudSyncError = MutableStateFlow<String?>(null)
+    val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
 
-    val auditLogs: StateFlow<List<AutomationLogEntity>> = dao.observeLogs()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val messages: StateFlow<List<ChatMessageEntity>> = cloudRepository.observeMessages(currentUserId)
+        .map { cloudList -> cloudList.mapIndexed { idx, item -> item.toUiEntity(idx) } }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing cloud messages", rootError)
+            _cloudSyncError.value = rootError.message ?: "Failed to sync messages"
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    val auditLogs: StateFlow<List<AutomationLogEntity>> = cloudRepository.observeLogs(currentUserId)
+        .map { cloudList -> cloudList.mapIndexed { idx, item -> item.toUiEntity(idx) } }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing cloud audit logs", rootError)
+            _cloudSyncError.value = rootError.message ?: "Failed to sync audit logs"
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
     val isAccessibilityConnected: StateFlow<Boolean> = AutomationBridge.isServiceConnected
     val isAutoScrollRunning: StateFlow<Boolean> = AutomationBridge.isAutoScrollRunning
@@ -127,9 +161,33 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             wakeStandby -> com.example.data.VoicePhase.STANDBY_WAKE
             else -> com.example.data.VoicePhase.IDLE
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), com.example.data.VoicePhase.IDLE)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), com.example.data.VoicePhase.IDLE)
 
     init {
+        viewModelScope.launch {
+            cloudRepository.ensureUserProfile(userDisplayName, settings.value.language)
+                .onFailure { err ->
+                    _statusBanner.value = "Cloud profile sync error: ${err.localizedMessage}"
+                }
+        }
+        viewModelScope.launch {
+            cloudRepository.observeProfile(currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Profile sync warning", firestoreError ?: error)
+                }
+                .collect { profile ->
+                    if (profile != null) {
+                        val cloudLang = AssistantLanguage.fromCode(profile.preferredLanguage)
+                        if (cloudLang != settings.value.language) {
+                            settingsRepository.setLanguage(cloudLang)
+                        }
+                    }
+                }
+        }
         viewModelScope.launch {
             settings.collect { current ->
                 voiceEngine.setLanguage(current.language)
@@ -150,9 +208,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun isSpeechRecognitionAvailable(): Boolean = voiceEngine.isRecognitionAvailable()
-
-    fun hasMicPermission(): Boolean = voiceEngine.hasRecordAudioPermission()
+    fun prepareForSignOut() {
+        activeAiJob?.cancel()
+        AutomationBridge.stopAutoScroll()
+        ttsManager.stop()
+        voiceEngine.stopAll()
+        JarvisVoiceService.stop(appContext)
+    }
 
     fun toggleLanguage() {
         val next = if (settings.value.language == AssistantLanguage.ENGLISH) {
@@ -166,6 +228,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun setLanguage(language: AssistantLanguage) {
         viewModelScope.launch {
             settingsRepository.setLanguage(language)
+            cloudRepository.updatePreferredLanguage(language)
             _statusBanner.value = "Language set to ${language.displayLabel}"
             logEvent("VOICE", "Language switched to ${language.displayLabel}", "EXECUTED")
         }
@@ -196,10 +259,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun startSingleVoiceCommand() {
         ttsManager.stop()
         voiceEngine.startManualCommandListening()
-    }
-
-    fun stopSpeaking() {
-        ttsManager.stop()
     }
 
     fun speakMessage(text: String) {
@@ -256,9 +315,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val action = PendingSensitiveAction(
             id = UUID.randomUUID().toString(),
             type = SensitiveActionType.CLEAR_DATA,
-            title = "Clear Conversation Memory?",
-            description = "This permanently deletes stored chat messages and context history from this device.",
-            targetApp = "Jarvis Memory"
+            title = "Clear Cloud Conversation Memory?",
+            description = "This permanently deletes your synced chat history from Cloud Firestore.",
+            targetApp = "Jarvis Cloud Memory"
         )
         if (settings.value.confirmBeforeCallOrDelete) {
             _pendingSensitiveAction.value = action
@@ -318,10 +377,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
             SensitiveActionType.CLEAR_DATA -> {
                 viewModelScope.launch {
-                    dao.clearMessages()
-                    _aiUiState.value = AiUiState.Idle
-                    _statusBanner.value = "Conversation memory cleared"
-                    logEvent("SECURITY", "Cleared local conversation memory", "CONFIRMED")
+                    cloudRepository.clearMessages()
+                        .onSuccess {
+                            _aiUiState.value = AiUiState.Idle
+                            _statusBanner.value = "Cloud conversation memory cleared"
+                            logEvent("SECURITY", "Cleared cloud conversation memory", "CONFIRMED")
+                        }
+                        .onFailure { err ->
+                            _statusBanner.value = "Failed to clear messages: ${err.localizedMessage}"
+                        }
                 }
             }
         }
@@ -346,7 +410,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         activeAiJob?.cancel()
         activeAiJob = viewModelScope.launch {
             try {
-                // If user attached an image, route straight to Gemini Multimodal Vision/OCR
                 if (imageUri != null) {
                     runGeminiChatTurn(effectivePrompt, attachedUri = imageUri)
                     return@launch
@@ -372,12 +435,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         parsed: ParsedCommandIntent,
         fromVoice: Boolean
     ) {
-        dao.insertMessage(
-            ChatMessageEntity(
-                role = "user",
-                text = originalText,
-                languageCode = settings.value.language.code
-            )
+        cloudRepository.addMessage(
+            role = "user",
+            text = originalText,
+            languageCode = settings.value.language.code
         )
 
         var replyText: String
@@ -407,19 +468,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             JarvisIntentType.OPEN_APP -> {
-                val res = automationController.openKnownApp(parsed.target.ifBlank { originalText })
-                replyText = res.message
+                replyText = automationController.openKnownApp(parsed.target.ifBlank { originalText }).message
             }
 
             JarvisIntentType.WEB_SEARCH -> {
-                val query = parsed.payload.ifBlank { originalText }
-                val res = automationController.searchWeb(query)
-                replyText = res.message
+                replyText = automationController.searchWeb(parsed.payload.ifBlank { originalText }).message
             }
 
             JarvisIntentType.OPEN_SETTINGS -> {
-                val res = automationController.openSystemSettings(parsed.target.ifBlank { "settings" })
-                replyText = res.message
+                replyText = automationController.openSystemSettings(parsed.target.ifBlank { "settings" }).message
             }
 
             JarvisIntentType.SCROLL_DOWN -> {
@@ -520,7 +577,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         accessibilityRequiredHint()
                     }
                 } else {
-                    // Hand off captured screen text to Gemini for rich understanding!
                     runGeminiChatTurn(
                         prompt = "Understand and summarize what is currently visible on my ${snap.appLabel} screen. Be concise.",
                         attachedUri = null,
@@ -594,26 +650,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        val finalReply = if (parsed.spokenAck.isNotBlank() && logStatus == "EXECUTED" &&
-            parsed.intentType !in setOf(JarvisIntentType.OPEN_APP, JarvisIntentType.WEB_SEARCH, JarvisIntentType.OPEN_SETTINGS)
-        ) {
-            "$replyText"
-        } else {
-            replyText
-        }
-
-        dao.insertMessage(
-            ChatMessageEntity(
-                role = "model",
-                text = finalReply,
-                languageCode = settings.value.language.code
-            )
+        cloudRepository.addMessage(
+            role = "model",
+            text = replyText,
+            languageCode = settings.value.language.code
         )
-        _statusBanner.value = finalReply
-        logEvent(logCategory, "$originalText -> $finalReply", logStatus)
+        _statusBanner.value = replyText
+        logEvent(logCategory, "$originalText -> $replyText", logStatus)
 
         if (settings.value.speakResponses && (fromVoice || parsed.intentType != JarvisIntentType.EMERGENCY_STOP)) {
-            ttsManager.speak(finalReply, settings.value.language)
+            ttsManager.speak(replyText, settings.value.language)
         }
     }
 
@@ -625,18 +671,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         _aiUiState.value = AiUiState.Loading
 
         if (!alreadyInsertedUserTurn) {
-            dao.insertMessage(
-                ChatMessageEntity(
-                    role = "user",
-                    text = prompt,
-                    languageCode = settings.value.language.code,
-                    attachmentLabel = if (attachedUri != null) "Attached Image (OCR/Vision)" else null
-                )
+            cloudRepository.addMessage(
+                role = "user",
+                text = prompt,
+                languageCode = settings.value.language.code,
+                attachmentLabel = if (attachedUri != null) "Attached Image (OCR/Vision)" else null
             )
         }
 
         val bitmap: Bitmap? = attachedUri?.let { loadScaledBitmap(it) }
-        val recentHistory = dao.getRecentMessages(18).reversed().dropLast(1)
+        val recentHistory = messages.value.takeLast(18)
         val activeSnapshot = AutomationBridge.refreshScreenSnapshot()
 
         try {
@@ -663,13 +707,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 return
             }
 
-            dao.insertMessage(
-                ChatMessageEntity(
-                    role = "model",
-                    text = completedReply,
-                    languageCode = settings.value.language.code
-                )
-            )
+            cloudRepository.addMessage(
+                role = "model",
+                text = completedReply,
+                languageCode = settings.value.language.code
+            ).onFailure { err ->
+                _statusBanner.value = "Saved reply locally; cloud sync error: ${err.localizedMessage}"
+            }
+
             _aiUiState.value = AiUiState.Idle
             logEvent("AI", "Gemini responded (${completedReply.length} chars)", "EXECUTED")
 
@@ -782,7 +827,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun logEvent(category: String, summary: String, status: String) {
         viewModelScope.launch {
-            dao.insertLog(AutomationLogEntity(category = category, summary = summary, status = status))
+            cloudRepository.addAuditLog(category = category, summary = summary, status = status)
         }
     }
 
@@ -829,3 +874,22 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         ttsManager.release()
     }
 }
+
+private fun CloudChatMessage.toUiEntity(fallbackIndex: Int): ChatMessageEntity =
+    ChatMessageEntity(
+        id = (id.hashCode().toLong() shl 32) or (fallbackIndex.toLong() and 0xFFFFFFFFL),
+        role = role,
+        text = text,
+        languageCode = languageCode,
+        attachmentLabel = attachmentLabel,
+        timestamp = (updatedAt ?: createdAt)?.toDate()?.time ?: System.currentTimeMillis()
+    )
+
+private fun CloudAuditLog.toUiEntity(fallbackIndex: Int): AutomationLogEntity =
+    AutomationLogEntity(
+        id = (id.hashCode().toLong() shl 32) or (fallbackIndex.toLong() and 0xFFFFFFFFL),
+        category = category,
+        summary = summary,
+        status = status,
+        timestamp = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+    )

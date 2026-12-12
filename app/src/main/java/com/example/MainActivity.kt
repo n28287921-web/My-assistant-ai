@@ -57,8 +57,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,21 +70,33 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
+import com.example.auth.authStateFlow
+import com.example.auth.signOut
+import com.example.data.SettingsRepository
+import com.example.data.cloud.JarvisCloudRepository
 import com.example.ui.JarvisViewModel
 import com.example.ui.components.SecurityConfirmationDialog
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.AutomationScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.CommandCoreScreen
 import com.example.ui.screens.SecurityScreen
 import com.example.ui.theme.JarvisTheme
 import com.example.ui.theme.LocalJarvisHudPalette
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
 
 object JarvisRoutes {
     const val CORE = "core"
@@ -108,12 +122,49 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
         setContent {
-            val viewModel: JarvisViewModel = viewModel()
-            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val context = LocalContext.current
+            val settingsRepo = remember(context) { SettingsRepository(context.applicationContext) }
+            val settings by settingsRepo.settingsFlow.collectAsStateWithLifecycle(
+                initialValue = com.example.data.JarvisSettings()
+            )
 
             JarvisTheme(darkTheme = settings.darkMode) {
-                JarvisRootApp(viewModel = viewModel)
+                AppContent()
             }
+        }
+    }
+}
+
+@Composable
+fun AppContent() {
+    val auth = remember { Firebase.auth }
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val user = currentUser
+
+    if (user == null) {
+        AuthScreen(onAuthSuccess = {})
+    } else {
+        key(user.uid) {
+            val authenticatedViewModel: JarvisViewModel = viewModel(
+                key = user.uid,
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY]) {
+                            "APPLICATION_KEY missing from CreationExtras"
+                        }
+                        val dbId = app.getString(R.string.firestore_database_id)
+                        val db = FirebaseFirestore.getInstance(dbId)
+                        JarvisViewModel(
+                            appContext = app.applicationContext,
+                            cloudRepository = JarvisCloudRepository(db),
+                            currentUserId = user.uid,
+                            userDisplayName = user.displayName ?: "Commander",
+                            userEmail = user.email
+                        )
+                    }
+                }
+            )
+            JarvisRootApp(viewModel = authenticatedViewModel)
         }
     }
 }
@@ -121,6 +172,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun JarvisRootApp(viewModel: JarvisViewModel) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
     val hud = LocalJarvisHudPalette.current
@@ -128,6 +181,7 @@ fun JarvisRootApp(viewModel: JarvisViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
+    val cloudSyncError by viewModel.cloudSyncError.collectAsStateWithLifecycle()
     val aiUiState by viewModel.aiUiState.collectAsStateWithLifecycle()
     val voicePhase by viewModel.voicePhase.collectAsStateWithLifecycle()
     val voiceRmsDb by viewModel.voiceRmsDb.collectAsStateWithLifecycle()
@@ -266,7 +320,7 @@ fun JarvisRootApp(viewModel: JarvisViewModel) {
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = if (isAutoScrollRunning) "AUTO-SCROLL ACTIVE" else "COMMAND HUD",
+                                text = if (isAutoScrollRunning) "AUTO-SCROLL ACTIVE" else "CLOUD HUD",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isAutoScrollRunning) hud.success else MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -463,11 +517,18 @@ fun JarvisRootApp(viewModel: JarvisViewModel) {
                     composable(JarvisRoutes.SECURITY) {
                         SecurityScreen(
                             settings = settings,
+                            userDisplayName = viewModel.userDisplayName,
+                            userEmail = viewModel.userEmail,
+                            cloudSyncError = cloudSyncError,
                             auditLogs = auditLogs,
                             onToggleConfirmSend = { viewModel.setConfirmBeforeSend(it) },
                             onToggleConfirmUpload = { viewModel.setConfirmBeforeUpload(it) },
                             onToggleConfirmCallDelete = { viewModel.setConfirmBeforeCallOrDelete(it) },
-                            onToggleSpeakResponses = { viewModel.setSpeakResponses(it) }
+                            onToggleSpeakResponses = { viewModel.setSpeakResponses(it) },
+                            onSignOut = {
+                                viewModel.prepareForSignOut()
+                                signOut(credentialManager = credentialManager, scope = scope)
+                            }
                         )
                     }
                 }

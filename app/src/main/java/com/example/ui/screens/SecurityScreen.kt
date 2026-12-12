@@ -6,22 +6,27 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -41,11 +46,15 @@ import java.util.Locale
 @Composable
 fun SecurityScreen(
     settings: JarvisSettings,
+    userDisplayName: String,
+    userEmail: String?,
+    cloudSyncError: String?,
     auditLogs: List<AutomationLogEntity>,
     onToggleConfirmSend: (Boolean) -> Unit,
     onToggleConfirmUpload: (Boolean) -> Unit,
     onToggleConfirmCallDelete: (Boolean) -> Unit,
     onToggleSpeakResponses: (Boolean) -> Unit,
+    onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val hud = LocalJarvisHudPalette.current
@@ -62,6 +71,89 @@ fun SecurityScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Google Account & Cloud Firestore Sync Card
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        1.dp,
+                        if (cloudSyncError == null) hud.success.copy(alpha = 0.6f) else hud.danger
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountCircle,
+                                    contentDescription = "Signed in Google Account",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = userDisplayName,
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Text(
+                                        text = userEmail ?: "Google Authenticated",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onSignOut,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("sign_out_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                    contentDescription = "Sign out",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text("Sign Out")
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloudDone,
+                                contentDescription = "Cloud Firestore Sync",
+                                tint = if (cloudSyncError == null) hud.success else hud.danger,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = cloudSyncError
+                                    ?: "Cloud Firestore & App Check active — chat memory, language, and audit trail sync privately to your account.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (cloudSyncError == null) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    hud.danger
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             // Security Guardrails Card
             item {
                 Card(
@@ -120,38 +212,6 @@ fun SecurityScreen(
                 }
             }
 
-            // API Key & App Check Protection Card
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)),
-                    border = BorderStroke(1.dp, hud.success.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = "Protected AI Connection",
-                            tint = hud.success
-                        )
-                        Column {
-                            Text(
-                                text = "Firebase App Check Attestation Active",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = "Gemini requests run through Firebase AI Logic with App Check verification—no hardcoded API keys are shipped in the APK.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-
             // Release APK Build Instructions Card
             item {
                 Card(
@@ -202,7 +262,7 @@ fun SecurityScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "TRANSPARENT ACTION AUDIT LOG",
+                        text = "CLOUD ACTION AUDIT LOG",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -212,7 +272,7 @@ fun SecurityScreen(
             if (auditLogs.isEmpty()) {
                 item {
                     Text(
-                        text = "No actions logged yet. Voice commands, gestures, and confirmations appear here.",
+                        text = "No actions logged yet. Voice commands, gestures, and confirmations sync here.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -1,0 +1,120 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and assistant preferences synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name from Google Sign-In."
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["en", "hi"],
+          "description": "Preferred assistant language code."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned creation timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned last update timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "displayName", "preferredLanguage", "createdAt", "updatedAt"]
+    },
+    "CloudChatMessage": {
+      "title": "CloudChatMessage",
+      "description": "Bilingual conversation message persisted for context memory and cross-device sync.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this message."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "model"],
+          "description": "Speaker role in the conversation."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message body text."
+        },
+        "languageCode": {
+          "type": "string",
+          "enum": ["en", "hi"],
+          "description": "Language code for the message."
+        },
+        "attachmentLabel": {
+          "type": "string",
+          "description": "Optional label describing an attached OCR/Vision image."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned creation timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned last update timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "role", "text", "languageCode", "createdAt", "updatedAt"]
+    },
+    "CloudAuditLog": {
+      "title": "CloudAuditLog",
+      "description": "Security and automation audit event recorded for user transparency.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this log entry."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["VOICE", "GESTURE", "APP", "SECURITY", "STOP", "AI"],
+          "description": "Automation event category."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Human-readable description of the executed or blocked action."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["EXECUTED", "CONFIRMED", "BLOCKED", "STOPPED"],
+          "description": "Outcome of the action."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-assigned event timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "category", "summary", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and language preference scoped strictly to the authenticated owner."
+    },
+    "/users/{userId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/CloudChatMessage" },
+      "description": "User-owned conversation history synchronized across devices."
+    },
+    "/users/{userId}/logs/{logId}": {
+      "schema": { "$ref": "#/entities/CloudAuditLog" },
+      "description": "User-owned security and automation audit trail."
+    }
+  }
+}
