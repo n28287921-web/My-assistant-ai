@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Jarvis AI</string>
+    <string name="accessibility_service_label">Jarvis AI Touch &amp; Screen Control</string>
+    <string name="accessibility_service_description">Allows Jarvis AI to read visible screen text and perform authorized scroll, tap, and media gestures only when commanded by you. Includes an instant Emergency STOP button.</string>
+    <string name="voice_service_channel_name">Jarvis Voice Standby</string>
+    <string name="voice_service_channel_desc">Displays active status while Jarvis is listening for the Hey JARVIS wake command.</string>
+    <string name="voice_service_notification_title">Jarvis AI Standby</string>
+    <string name="voice_service_notification_text">Listening for Hey JARVIS. Tap Stop anytime to disable.</string>
+    <string name="nav_hud">Core</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_automation">Automate</string>
+    <string name="nav_security">Security</string>
+    <string name="emergency_stop">STOP</string>
+</resources>
